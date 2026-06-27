@@ -95,7 +95,13 @@
       "claudeSessionsHub": [
         {
           "id": "claudeSessionsHub.tags",
-          "name": "Tags"
+          "name": "Filter",
+          "type": "webview"
+        },
+        {
+          "id": "claudeSessionsHub.search",
+          "name": "Search",
+          "type": "webview"
         },
         {
           "id": "claudeSessionsHub.sessions",
@@ -112,20 +118,6 @@
       {
         "command": "claudeSessionsHub.openDetail",
         "title": "Claude Sessions: Open Session Detail"
-      },
-      {
-        "command": "claudeSessionsHub.search",
-        "title": "Claude Sessions: Search Sessions",
-        "icon": "$(search)"
-      },
-      {
-        "command": "claudeSessionsHub.clearSearch",
-        "title": "Claude Sessions: Clear Search",
-        "icon": "$(close)"
-      },
-      {
-        "command": "claudeSessionsHub.selectTag",
-        "title": "Claude Sessions: Filter by Tag"
       },
       {
         "command": "claudeSessionsHub.addTag",
@@ -150,19 +142,9 @@
     "menus": {
       "view/title": [
         {
-          "command": "claudeSessionsHub.search",
-          "when": "view == claudeSessionsHub.sessions",
-          "group": "navigation@1"
-        },
-        {
-          "command": "claudeSessionsHub.clearSearch",
-          "when": "view == claudeSessionsHub.sessions && claudeSessionsHub.searching",
-          "group": "navigation@2"
-        },
-        {
           "command": "claudeSessionsHub.refresh",
           "when": "view == claudeSessionsHub.sessions",
-          "group": "navigation@3"
+          "group": "navigation"
         }
       ],
       "view/item/context": [

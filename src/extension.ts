@@ -2,16 +2,16 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import {
   SessionsTreeProvider,
-  TagsTreeProvider,
   TagSelectionStore,
   SearchStore,
   WorkspaceNode,
   SessionNode,
   statusMessage,
 } from './sessionTree';
+import { FilterViewProvider, SessionSearchViewProvider } from './filterView';
 import { showSessionDetail } from './detailView';
 import { SessionMeta } from './sessionReader';
-import { TagSelection, getTagMap, distinctTags, tagsForCwd, addTag, removeTag } from './tags';
+import { getTagMap, distinctTags, tagsForCwd, addTag, removeTag } from './tags';
 
 interface PendingResume {
   cwd: string;
@@ -26,62 +26,55 @@ export function activate(context: vscode.ExtensionContext): void {
   const selection = new TagSelectionStore();
   const searchStore = new SearchStore();
   const sessions = new SessionsTreeProvider(selection, searchStore);
-  const tags = new TagsTreeProvider(selection);
+  const filter = new FilterViewProvider(selection, sessions);
+  const sessionSearch = new SessionSearchViewProvider(searchStore);
 
   const sessionsView = vscode.window.createTreeView('claudeSessionsHub.sessions', {
     treeDataProvider: sessions,
   });
 
-  const refreshAll = () => {
-    sessions.refresh();
-    tags.refresh();
-  };
-
   const syncMessage = () => {
     sessionsView.message = statusMessage(selection.get(), searchStore.get());
   };
 
+  // Manual refresh / config changes: drop caches and re-render everything.
+  const reloadAll = () => {
+    sessions.reload();
+    void filter.update();
+    sessionSearch.update();
+  };
+  // Tag add/remove: structure is unchanged, just re-render with fresh tags.
+  const rerenderAll = () => {
+    sessions.refreshView();
+    void filter.update();
+  };
+
   selection.onDidChange(() => {
     syncMessage();
-    refreshAll();
+    sessions.refreshView();
+    void filter.update();
   });
 
+  // Live search: re-render only (caches keep keystrokes cheap); the webview owns
+  // the input, so don't push state back into it here.
   searchStore.onDidChange(() => {
-    void vscode.commands.executeCommand(
-      'setContext',
-      'claudeSessionsHub.searching',
-      searchStore.get().length > 0
-    );
     syncMessage();
-    sessions.refresh();
+    sessions.refreshView();
   });
 
   context.subscriptions.push(
     sessionsView,
-    vscode.window.registerTreeDataProvider('claudeSessionsHub.tags', tags),
-    vscode.commands.registerCommand('claudeSessionsHub.refresh', refreshAll),
+    vscode.window.registerWebviewViewProvider('claudeSessionsHub.tags', filter),
+    vscode.window.registerWebviewViewProvider('claudeSessionsHub.search', sessionSearch),
+    vscode.commands.registerCommand('claudeSessionsHub.refresh', reloadAll),
     vscode.commands.registerCommand('claudeSessionsHub.openDetail', (s: SessionMeta) =>
       showSessionDetail(s)
     ),
-    vscode.commands.registerCommand('claudeSessionsHub.selectTag', (sel: TagSelection) => {
-      selection.set(sel ?? { kind: 'all' });
-    }),
-    vscode.commands.registerCommand('claudeSessionsHub.search', async () => {
-      const value = await vscode.window.showInputBox({
-        prompt: 'Search sessions by title, project, company or tag',
-        placeHolder: 'e.g. auth, juripano, ⭐ My company',
-        value: searchStore.get(),
-      });
-      if (value !== undefined) {
-        searchStore.set(value);
-      }
-    }),
-    vscode.commands.registerCommand('claudeSessionsHub.clearSearch', () => searchStore.set('')),
     vscode.commands.registerCommand('claudeSessionsHub.addTag', (node: unknown) =>
-      addTagToWorkspace(node, refreshAll)
+      addTagToWorkspace(node, rerenderAll)
     ),
     vscode.commands.registerCommand('claudeSessionsHub.removeTag', (node: unknown) =>
-      removeTagFromWorkspace(node, refreshAll)
+      removeTagFromWorkspace(node, rerenderAll)
     ),
     vscode.commands.registerCommand('claudeSessionsHub.openWorkspace', (node: unknown) => {
       const cwd = node instanceof WorkspaceNode ? node.group.cwd : undefined;
@@ -103,9 +96,12 @@ export function activate(context: vscode.ExtensionContext): void {
       if (
         e.affectsConfiguration('claudeSessionsHub.groupBy') ||
         e.affectsConfiguration('claudeSessionsHub.workspaceRoots') ||
-        e.affectsConfiguration('claudeSessionsHub.tags')
+        e.affectsConfiguration('claudeSessionsHub.discoverProjects') ||
+        e.affectsConfiguration('claudeSessionsHub.discoverDepth')
       ) {
-        refreshAll();
+        reloadAll();
+      } else if (e.affectsConfiguration('claudeSessionsHub.tags')) {
+        rerenderAll();
       }
     })
   );

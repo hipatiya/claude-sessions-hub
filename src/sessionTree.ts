@@ -76,13 +76,6 @@ export function selectionLabel(sel: TagSelection): string {
   }
 }
 
-function sameSelection(a: TagSelection, b: TagSelection): boolean {
-  if (a.kind !== b.kind) {
-    return false;
-  }
-  return a.kind === 'tag' && b.kind === 'tag' ? a.tag === b.tag : true;
-}
-
 export class CompanyNode extends vscode.TreeItem {
   constructor(
     public readonly name: string,
@@ -169,36 +162,75 @@ export class SessionsTreeProvider implements vscode.TreeDataProvider<Node> {
   private readonly _onDidChange = new vscode.EventEmitter<Node | undefined | void>();
   readonly onDidChangeTreeData = this._onDidChange.event;
 
+  /** Cached merged workspace list (sessions + discovery), cleared by reload(). */
+  private groupsCache?: WorkspaceGroup[];
+  /** Per-directory session cache so live search keystrokes stay cheap. */
+  private readonly sessionCache = new Map<string, SessionMeta[]>();
+
   constructor(
     private readonly selection: TagSelectionStore,
     private readonly search: SearchStore
   ) {}
 
-  refresh(): void {
+  /** Re-render without touching caches — for selection/search/tag changes. */
+  refreshView(): void {
     this._onDidChange.fire();
+  }
+
+  /** Drop caches and re-render — for manual refresh and config changes. */
+  reload(): void {
+    this.groupsCache = undefined;
+    this.sessionCache.clear();
+    this._onDidChange.fire();
+  }
+
+  /** Backwards-compatible alias. */
+  refresh(): void {
+    this.reload();
   }
 
   getTreeItem(element: Node): vscode.TreeItem {
     return element;
   }
 
+  /** Merged workspace list (cached): session groups + discovered CLAUDE.md projects. */
+  private async loadGroups(): Promise<WorkspaceGroup[]> {
+    if (this.groupsCache) {
+      return this.groupsCache;
+    }
+    const cfg = vscode.workspace.getConfiguration('claudeSessionsHub');
+    const roots = cfg.get<string[]>('workspaceRoots', ['~/Workspaces']);
+    let groups = await listWorkspaces(roots);
+    if (cfg.get<boolean>('discoverProjects', true)) {
+      const depth = cfg.get<number>('discoverDepth', 4);
+      groups = mergeDiscovered(groups, discoverClaudeProjectDirs(roots, depth), roots);
+    }
+    groups.sort((a, b) => b.lastActivity - a.lastActivity);
+    this.groupsCache = groups;
+    return groups;
+  }
+
+  private async loadSessions(dirPath: string): Promise<SessionMeta[]> {
+    if (!dirPath) {
+      return [];
+    }
+    let sessions = this.sessionCache.get(dirPath);
+    if (!sessions) {
+      sessions = await listSessions(dirPath);
+      this.sessionCache.set(dirPath, sessions);
+    }
+    return sessions;
+  }
+
   async getChildren(element?: Node): Promise<Node[]> {
     if (!element) {
       const cfg = vscode.workspace.getConfiguration('claudeSessionsHub');
       const groupBy = cfg.get<string>('groupBy', 'company');
-      const roots = cfg.get<string[]>('workspaceRoots', ['~/Workspaces']);
 
       const tagMap = getTagMap();
       const sel = this.selection.get();
       const query = this.search.get();
-      let groups = await listWorkspaces(roots);
-
-      // Surface CLAUDE.md projects that have no sessions yet.
-      if (cfg.get<boolean>('discoverProjects', true)) {
-        const depth = cfg.get<number>('discoverDepth', 4);
-        groups = mergeDiscovered(groups, discoverClaudeProjectDirs(roots, depth), roots);
-        groups.sort((a, b) => b.lastActivity - a.lastActivity);
-      }
+      let groups = await this.loadGroups();
 
       // Apply the tag filter first (it narrows the workspace set in any mode).
       if (sel.kind !== 'all') {
@@ -226,7 +258,7 @@ export class SessionsTreeProvider implements vscode.TreeDataProvider<Node> {
       return element.workspaces.map((g) => new WorkspaceNode(g, tagsForCwd(tagMap, g.cwd)));
     }
     if (element instanceof WorkspaceNode) {
-      const sessions = element.preloadedSessions ?? (await listSessions(element.group.dirPath));
+      const sessions = element.preloadedSessions ?? (await this.loadSessions(element.group.dirPath));
       return sessions.map((s) => new SessionNode(s));
     }
     return [];
@@ -248,8 +280,15 @@ export class SessionsTreeProvider implements vscode.TreeDataProvider<Node> {
     for (const g of groups) {
       const tags = tagsForCwd(tagMap, g.cwd);
       const workspaceHit = matchesQuery(query, [g.label, g.group, ...tags]);
-      const sessions = await listSessions(g.dirPath);
-      const kept = workspaceHit ? sessions : sessions.filter((s) => matchesQuery(query, [s.title]));
+      const sessions = await this.loadSessions(g.dirPath);
+
+      if (workspaceHit) {
+        // Name/company/tag match: show the whole workspace — even with no sessions.
+        matched.push(sessions.length ? new WorkspaceNode(g, tags, sessions) : new WorkspaceNode(g, tags));
+        continue;
+      }
+      // Otherwise keep only the sessions whose title matches.
+      const kept = sessions.filter((s) => matchesQuery(query, [s.title]));
       if (kept.length > 0) {
         matched.push(new WorkspaceNode(g, tags, kept));
       }
@@ -259,6 +298,18 @@ export class SessionsTreeProvider implements vscode.TreeDataProvider<Node> {
       return companyNodesFrom(matched);
     }
     return matched;
+  }
+
+  /** Tag chip data for the filter webview, computed from the cached groups. */
+  async tagData(): Promise<{ all: number; tags: Array<{ tag: string; count: number }>; untagged: number }> {
+    const groups = await this.loadGroups();
+    const tagMap = getTagMap();
+    const tags = distinctTags(tagMap).map((tag) => ({
+      tag,
+      count: groups.filter((g) => matchesSelection(tagMap, g.cwd, { kind: 'tag', tag })).length,
+    }));
+    const untagged = groups.filter((g) => tagsForCwd(tagMap, g.cwd).length === 0).length;
+    return { all: groups.length, tags, untagged };
   }
 }
 
@@ -278,89 +329,6 @@ function companyNodesFrom(nodes: WorkspaceNode[]): CompanyNode[] {
   );
   companies.sort(compareCompanies);
   return companies;
-}
-
-/** Top pane: tag filters — "All", each tag, and "Untagged". */
-export class TagNode extends vscode.TreeItem {
-  constructor(label: string, selection: TagSelection, count: number, active: boolean) {
-    super(label, vscode.TreeItemCollapsibleState.None);
-    this.description = count > 0 ? `${count}` : '';
-    this.iconPath = new vscode.ThemeIcon(active ? 'check' : iconForSelection(selection));
-    this.contextValue = 'tagFilter';
-    this.command = {
-      command: 'claudeSessionsHub.selectTag',
-      title: 'Filter by Tag',
-      arguments: [selection],
-    };
-  }
-}
-
-function iconForSelection(sel: TagSelection): string {
-  switch (sel.kind) {
-    case 'all':
-      return 'list-flat';
-    case 'untagged':
-      return 'circle-slash';
-    case 'tag':
-      return 'tag';
-  }
-}
-
-export class TagsTreeProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
-  private readonly _onDidChange = new vscode.EventEmitter<vscode.TreeItem | undefined | void>();
-  readonly onDidChangeTreeData = this._onDidChange.event;
-
-  constructor(private readonly selection: TagSelectionStore) {}
-
-  refresh(): void {
-    this._onDidChange.fire();
-  }
-
-  getTreeItem(element: vscode.TreeItem): vscode.TreeItem {
-    return element;
-  }
-
-  async getChildren(element?: vscode.TreeItem): Promise<vscode.TreeItem[]> {
-    if (element) {
-      return [];
-    }
-    const cfg = vscode.workspace.getConfiguration('claudeSessionsHub');
-    const roots = cfg.get<string[]>('workspaceRoots', ['~/Workspaces']);
-    const tagMap = getTagMap();
-    const groups = await listWorkspaces(roots);
-    const current = this.selection.get();
-    const tags = distinctTags(tagMap);
-
-    const countFor = (sel: TagSelection) =>
-      groups.filter((g) => matchesSelection(tagMap, g.cwd, sel)).length;
-
-    const nodes: vscode.TreeItem[] = [];
-    const all: TagSelection = { kind: 'all' };
-    nodes.push(new TagNode('All', all, countFor(all), sameSelection(current, all)));
-
-    for (const tag of tags) {
-      const sel: TagSelection = { kind: 'tag', tag };
-      nodes.push(new TagNode(tag, sel, countFor(sel), sameSelection(current, sel)));
-    }
-
-    if (tags.length === 0) {
-      // Nothing tagged yet — "Untagged" would just duplicate "All", so show a
-      // hint pointing at how to create tags instead.
-      const hint = new vscode.TreeItem('Tag a workspace below to filter here');
-      hint.iconPath = new vscode.ThemeIcon('lightbulb');
-      hint.tooltip = 'Use the 🏷 action on a workspace in the Sessions view.';
-      nodes.push(hint);
-    } else {
-      const untagged: TagSelection = { kind: 'untagged' };
-      const untaggedCount = countFor(untagged);
-      if (untaggedCount > 0) {
-        nodes.push(
-          new TagNode('Untagged', untagged, untaggedCount, sameSelection(current, untagged))
-        );
-      }
-    }
-    return nodes;
-  }
 }
 
 /** Bucket workspaces by company, newest-active company first, "Other" pinned last. */
