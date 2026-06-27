@@ -54,7 +54,7 @@ export class SessionsTreeProvider implements vscode.TreeDataProvider<Node> {
   }
 }
 
-function relativeTime(ms: number): string {
+export function relativeTime(ms: number): string {
   if (!ms) {
     return 'unknown';
   }
