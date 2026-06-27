@@ -13,8 +13,38 @@ import {
   tagsForCwd,
   matchesSelection,
 } from './tags';
+import { matchesQuery } from './search';
 
 type Node = CompanyNode | WorkspaceNode | SessionNode;
+
+/** Shared, in-memory free-text search query for the Sessions pane. */
+export class SearchStore {
+  private query = '';
+  private readonly _onDidChange = new vscode.EventEmitter<void>();
+  readonly onDidChange = this._onDidChange.event;
+
+  get(): string {
+    return this.query;
+  }
+
+  set(query: string): void {
+    this.query = query.trim();
+    this._onDidChange.fire();
+  }
+}
+
+/** Combined "what is the Sessions pane currently filtered to" message. */
+export function statusMessage(sel: TagSelection, query: string): string | undefined {
+  const parts: string[] = [];
+  const tag = selectionLabel(sel);
+  if (tag) {
+    parts.push(tag);
+  }
+  if (query) {
+    parts.push(`Search: "${query}"`);
+  }
+  return parts.length > 0 ? parts.join('  ·  ') : undefined;
+}
 
 /** Shared, in-memory "which tag is the Sessions pane filtered to" state. */
 export class TagSelectionStore {
@@ -52,14 +82,23 @@ function sameSelection(a: TagSelection, b: TagSelection): boolean {
 }
 
 export class CompanyNode extends vscode.TreeItem {
-  constructor(public readonly name: string, public readonly workspaces: WorkspaceGroup[]) {
+  constructor(
+    public readonly name: string,
+    public readonly workspaces: WorkspaceGroup[],
+    /** Pre-built children (used by search so counts reflect matches only). */
+    public readonly preloadedChildren?: WorkspaceNode[]
+  ) {
     super(name, vscode.TreeItemCollapsibleState.Expanded);
-    const projects = workspaces.length;
-    const sessions = workspaces.reduce((n, w) => n + w.sessionCount, 0);
     const lastActivity = workspaces.reduce((m, w) => Math.max(m, w.lastActivity), 0);
+    const projects = preloadedChildren ? preloadedChildren.length : workspaces.length;
     const projPlural = projects === 1 ? '' : 's';
-    const sessPlural = sessions === 1 ? '' : 's';
-    this.description = `${projects} project${projPlural} · ${sessions} session${sessPlural} · ${relativeTime(lastActivity)}`;
+    const count = preloadedChildren
+      ? preloadedChildren.reduce((n, w) => n + (w.matchCount ?? 0), 0)
+      : workspaces.reduce((n, w) => n + w.sessionCount, 0);
+    const noun = preloadedChildren
+      ? `${count} match${count === 1 ? '' : 'es'}`
+      : `${count} session${count === 1 ? '' : 's'}`;
+    this.description = `${projects} project${projPlural} · ${noun} · ${relativeTime(lastActivity)}`;
     this.iconPath = new vscode.ThemeIcon('organization');
     this.contextValue = 'company';
   }
@@ -71,14 +110,31 @@ export class CompanyNode extends vscode.TreeItem {
 }
 
 export class WorkspaceNode extends vscode.TreeItem {
-  constructor(public readonly group: WorkspaceGroup, public readonly tags: string[] = []) {
-    super(group.label, vscode.TreeItemCollapsibleState.Collapsed);
-    const plural = group.sessionCount === 1 ? '' : 's';
+  constructor(
+    public readonly group: WorkspaceGroup,
+    public readonly tags: string[] = [],
+    /** When set (search mode), these matching sessions are shown directly. */
+    public readonly preloadedSessions?: SessionMeta[]
+  ) {
+    super(
+      group.label,
+      preloadedSessions
+        ? vscode.TreeItemCollapsibleState.Expanded
+        : vscode.TreeItemCollapsibleState.Collapsed
+    );
     const tagSuffix = tags.length > 0 ? ` · 🏷 ${tags.join(', ')}` : '';
-    this.description = `${group.sessionCount} session${plural} · ${relativeTime(group.lastActivity)}${tagSuffix}`;
+    const count = preloadedSessions
+      ? `${preloadedSessions.length} match${preloadedSessions.length === 1 ? '' : 'es'}`
+      : `${group.sessionCount} session${group.sessionCount === 1 ? '' : 's'}`;
+    this.description = `${count} · ${relativeTime(group.lastActivity)}${tagSuffix}`;
     this.tooltip = tags.length > 0 ? `${group.cwd}\nTags: ${tags.join(', ')}` : group.cwd;
     this.iconPath = new vscode.ThemeIcon('folder');
     this.contextValue = 'workspace';
+  }
+
+  /** Number of matching sessions in search mode (undefined otherwise). */
+  get matchCount(): number | undefined {
+    return this.preloadedSessions?.length;
   }
 }
 
@@ -101,7 +157,10 @@ export class SessionsTreeProvider implements vscode.TreeDataProvider<Node> {
   private readonly _onDidChange = new vscode.EventEmitter<Node | undefined | void>();
   readonly onDidChangeTreeData = this._onDidChange.event;
 
-  constructor(private readonly selection: TagSelectionStore) {}
+  constructor(
+    private readonly selection: TagSelectionStore,
+    private readonly search: SearchStore
+  ) {}
 
   refresh(): void {
     this._onDidChange.fire();
@@ -118,32 +177,88 @@ export class SessionsTreeProvider implements vscode.TreeDataProvider<Node> {
       const roots = cfg.get<string[]>('workspaceRoots', ['~/Workspaces']);
 
       const tagMap = getTagMap();
-      const groups = await listWorkspaces(roots);
       const sel = this.selection.get();
+      const query = this.search.get();
+      let groups = await listWorkspaces(roots);
 
-      // A specific tag/untagged filter overrides company grouping: show the
-      // matching workspaces flat (workspace -> session).
+      // Apply the tag filter first (it narrows the workspace set in any mode).
       if (sel.kind !== 'all') {
-        return groups
-          .filter((g) => matchesSelection(tagMap, g.cwd, sel))
-          .map((g) => new WorkspaceNode(g, tagsForCwd(tagMap, g.cwd)));
+        groups = groups.filter((g) => matchesSelection(tagMap, g.cwd, sel));
       }
 
+      if (query) {
+        return this.buildSearchResults(groups, tagMap, query, groupBy, sel);
+      }
+
+      // A specific tag/untagged filter overrides company grouping.
+      if (sel.kind !== 'all') {
+        return groups.map((g) => new WorkspaceNode(g, tagsForCwd(tagMap, g.cwd)));
+      }
       if (groupBy === 'none') {
         return groups.map((g) => new WorkspaceNode(g, tagsForCwd(tagMap, g.cwd)));
       }
       return groupByCompany_(groups);
     }
     if (element instanceof CompanyNode) {
+      if (element.preloadedChildren) {
+        return element.preloadedChildren;
+      }
       const tagMap = getTagMap();
       return element.workspaces.map((g) => new WorkspaceNode(g, tagsForCwd(tagMap, g.cwd)));
     }
     if (element instanceof WorkspaceNode) {
-      const sessions = await listSessions(element.group.dirPath);
+      const sessions = element.preloadedSessions ?? (await listSessions(element.group.dirPath));
       return sessions.map((s) => new SessionNode(s));
     }
     return [];
   }
+
+  /**
+   * Search across title, project, company and tags. A workspace whose label/
+   * company/tag matches contributes all its sessions; otherwise only the
+   * sessions whose title matches are kept. Empty workspaces are dropped.
+   */
+  private async buildSearchResults(
+    groups: WorkspaceGroup[],
+    tagMap: Record<string, string[]>,
+    query: string,
+    groupBy: string,
+    sel: TagSelection
+  ): Promise<Node[]> {
+    const matched: WorkspaceNode[] = [];
+    for (const g of groups) {
+      const tags = tagsForCwd(tagMap, g.cwd);
+      const workspaceHit = matchesQuery(query, [g.label, g.group, ...tags]);
+      const sessions = await listSessions(g.dirPath);
+      const kept = workspaceHit ? sessions : sessions.filter((s) => matchesQuery(query, [s.title]));
+      if (kept.length > 0) {
+        matched.push(new WorkspaceNode(g, tags, kept));
+      }
+    }
+
+    if (sel.kind === 'all' && groupBy === 'company') {
+      return companyNodesFrom(matched);
+    }
+    return matched;
+  }
+}
+
+/** Group already-built (search) workspace nodes into companies, "Other" last. */
+function companyNodesFrom(nodes: WorkspaceNode[]): CompanyNode[] {
+  const byName = new Map<string, WorkspaceNode[]>();
+  for (const n of nodes) {
+    const arr = byName.get(n.group.group);
+    if (arr) {
+      arr.push(n);
+    } else {
+      byName.set(n.group.group, [n]);
+    }
+  }
+  const companies = Array.from(byName.entries()).map(
+    ([name, children]) => new CompanyNode(name, children.map((c) => c.group), children)
+  );
+  companies.sort(compareCompanies);
+  return companies;
 }
 
 /** Top pane: tag filters — "All", each tag, and "Untagged". */
@@ -242,16 +357,19 @@ function groupByCompany_(groups: WorkspaceGroup[]): CompanyNode[] {
   }
 
   const companies = Array.from(byName.entries()).map(([name, ws]) => new CompanyNode(name, ws));
-  companies.sort((a, b) => {
-    if (a.name === OTHER_GROUP) {
-      return 1;
-    }
-    if (b.name === OTHER_GROUP) {
-      return -1;
-    }
-    return b.lastActivity - a.lastActivity;
-  });
+  companies.sort(compareCompanies);
   return companies;
+}
+
+/** Newest-active company first, with "Other" always pinned to the end. */
+function compareCompanies(a: CompanyNode, b: CompanyNode): number {
+  if (a.name === OTHER_GROUP) {
+    return 1;
+  }
+  if (b.name === OTHER_GROUP) {
+    return -1;
+  }
+  return b.lastActivity - a.lastActivity;
 }
 
 export function relativeTime(ms: number): string {

@@ -4,9 +4,10 @@ import {
   SessionsTreeProvider,
   TagsTreeProvider,
   TagSelectionStore,
+  SearchStore,
   WorkspaceNode,
   SessionNode,
-  selectionLabel,
+  statusMessage,
 } from './sessionTree';
 import { showSessionDetail } from './detailView';
 import { SessionMeta } from './sessionReader';
@@ -23,7 +24,8 @@ const PENDING_TTL_MS = 60_000;
 
 export function activate(context: vscode.ExtensionContext): void {
   const selection = new TagSelectionStore();
-  const sessions = new SessionsTreeProvider(selection);
+  const searchStore = new SearchStore();
+  const sessions = new SessionsTreeProvider(selection, searchStore);
   const tags = new TagsTreeProvider(selection);
 
   const sessionsView = vscode.window.createTreeView('claudeSessionsHub.sessions', {
@@ -35,9 +37,23 @@ export function activate(context: vscode.ExtensionContext): void {
     tags.refresh();
   };
 
+  const syncMessage = () => {
+    sessionsView.message = statusMessage(selection.get(), searchStore.get());
+  };
+
   selection.onDidChange(() => {
-    sessionsView.message = selectionLabel(selection.get()) || undefined;
+    syncMessage();
     refreshAll();
+  });
+
+  searchStore.onDidChange(() => {
+    void vscode.commands.executeCommand(
+      'setContext',
+      'claudeSessionsHub.searching',
+      searchStore.get().length > 0
+    );
+    syncMessage();
+    sessions.refresh();
   });
 
   context.subscriptions.push(
@@ -50,6 +66,17 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('claudeSessionsHub.selectTag', (sel: TagSelection) => {
       selection.set(sel ?? { kind: 'all' });
     }),
+    vscode.commands.registerCommand('claudeSessionsHub.search', async () => {
+      const value = await vscode.window.showInputBox({
+        prompt: 'Search sessions by title, project, company or tag',
+        placeHolder: 'e.g. auth, juripano, ⭐ My company',
+        value: searchStore.get(),
+      });
+      if (value !== undefined) {
+        searchStore.set(value);
+      }
+    }),
+    vscode.commands.registerCommand('claudeSessionsHub.clearSearch', () => searchStore.set('')),
     vscode.commands.registerCommand('claudeSessionsHub.addTag', (node: unknown) =>
       addTagToWorkspace(node, refreshAll)
     ),
