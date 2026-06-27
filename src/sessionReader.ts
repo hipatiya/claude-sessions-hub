@@ -81,6 +81,20 @@ export function getProjectsDir(): string {
   return path.join(base, 'projects');
 }
 
+export type ProjectsDirStatus = 'ok' | 'missing' | 'unreadable' | 'empty';
+
+/** Why the projects dir yielded nothing, so the UI can show a clear message. */
+export function projectsDirStatus(): ProjectsDirStatus {
+  const dir = getProjectsDir();
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch (e) {
+    return (e as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'missing' : 'unreadable';
+  }
+  return entries.some((d) => d.isDirectory()) ? 'ok' : 'empty';
+}
+
 function jsonlFiles(dirPath: string): string[] {
   try {
     return fs

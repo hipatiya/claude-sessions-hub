@@ -10,6 +10,7 @@ import {
   expandHome,
   discoverClaudeProjectDirs,
   mergeDiscovered,
+  projectsDirStatus,
   WorkspaceGroup,
   OTHER_GROUP,
 } from '../sessionReader';
@@ -168,6 +169,40 @@ suite('sessionReader — listWorkspaces', () => {
     process.env.CLAUDE_CONFIG_DIR = '/nonexistent/path/does/not/exist-csh';
     const groups = await listWorkspaces();
     assert.deepStrictEqual(groups, []);
+  });
+});
+
+suite('sessionReader — projectsDirStatus', () => {
+  let base: string | undefined;
+  const original = process.env.CLAUDE_CONFIG_DIR;
+
+  teardown(() => {
+    if (base) {
+      cleanup(base);
+      base = undefined;
+    }
+    if (original === undefined) {
+      delete process.env.CLAUDE_CONFIG_DIR;
+    } else {
+      process.env.CLAUDE_CONFIG_DIR = original;
+    }
+  });
+
+  test('"missing" when the projects dir does not exist', () => {
+    process.env.CLAUDE_CONFIG_DIR = '/nonexistent/path/does/not/exist-csh';
+    assert.strictEqual(projectsDirStatus(), 'missing');
+  });
+
+  test('"empty" when the projects dir exists but has no project folders', () => {
+    base = makeProjectsLayout({});
+    process.env.CLAUDE_CONFIG_DIR = base;
+    assert.strictEqual(projectsDirStatus(), 'empty');
+  });
+
+  test('"ok" when at least one project folder exists', () => {
+    base = makeProjectsLayout({ '-Users-me-proj': [VALID_SESSION] });
+    process.env.CLAUDE_CONFIG_DIR = base;
+    assert.strictEqual(projectsDirStatus(), 'ok');
   });
 });
 

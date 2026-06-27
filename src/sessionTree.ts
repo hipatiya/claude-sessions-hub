@@ -4,6 +4,8 @@ import {
   listSessions,
   discoverClaudeProjectDirs,
   mergeDiscovered,
+  projectsDirStatus,
+  getProjectsDir,
   WorkspaceGroup,
   SessionMeta,
   OTHER_GROUP,
@@ -17,7 +19,17 @@ import {
 } from './tags';
 import { matchesQuery } from './search';
 
-type Node = CompanyNode | WorkspaceNode | SessionNode;
+type Node = CompanyNode | WorkspaceNode | SessionNode | MessageNode;
+
+/** Non-clickable informational row shown when the tree would otherwise be empty. */
+export class MessageNode extends vscode.TreeItem {
+  constructor(label: string, icon = 'info', tooltip?: string) {
+    super(label, vscode.TreeItemCollapsibleState.None);
+    this.iconPath = new vscode.ThemeIcon(icon);
+    this.tooltip = tooltip;
+    this.contextValue = 'message';
+  }
+}
 
 /** Shared, in-memory free-text search query for the Sessions pane. */
 export class SearchStore {
@@ -230,25 +242,27 @@ export class SessionsTreeProvider implements vscode.TreeDataProvider<Node> {
       const tagMap = getTagMap();
       const sel = this.selection.get();
       const query = this.search.get();
-      let groups = await this.loadGroups();
+      const allGroups = await this.loadGroups();
 
       // Apply the tag filter first (it narrows the workspace set in any mode).
+      let groups = allGroups;
       if (sel.kind !== 'all') {
         groups = groups.filter((g) => matchesSelection(tagMap, g.cwd, sel));
       }
 
+      let nodes: Node[];
       if (query) {
-        return this.buildSearchResults(groups, tagMap, query, groupBy, sel);
+        nodes = await this.buildSearchResults(groups, tagMap, query, groupBy, sel);
+      } else if (sel.kind !== 'all') {
+        // A specific tag/untagged filter overrides company grouping.
+        nodes = groups.map((g) => new WorkspaceNode(g, tagsForCwd(tagMap, g.cwd)));
+      } else if (groupBy === 'none') {
+        nodes = groups.map((g) => new WorkspaceNode(g, tagsForCwd(tagMap, g.cwd)));
+      } else {
+        nodes = groupByCompany_(groups);
       }
 
-      // A specific tag/untagged filter overrides company grouping.
-      if (sel.kind !== 'all') {
-        return groups.map((g) => new WorkspaceNode(g, tagsForCwd(tagMap, g.cwd)));
-      }
-      if (groupBy === 'none') {
-        return groups.map((g) => new WorkspaceNode(g, tagsForCwd(tagMap, g.cwd)));
-      }
-      return groupByCompany_(groups);
+      return nodes.length > 0 ? nodes : [emptyStateNode(allGroups.length, query, sel)];
     }
     if (element instanceof CompanyNode) {
       if (element.preloadedChildren) {
@@ -329,6 +343,34 @@ function companyNodesFrom(nodes: WorkspaceNode[]): CompanyNode[] {
   );
   companies.sort(compareCompanies);
   return companies;
+}
+
+/** Pick a clear message for an empty tree: active filter vs. why nothing was found. */
+function emptyStateNode(totalGroups: number, query: string, sel: TagSelection): MessageNode {
+  // Something exists, but the current filter/search hid it.
+  if (totalGroups > 0 && (query || sel.kind !== 'all')) {
+    return new MessageNode('No matching sessions — adjust the filter or search.', 'search-stop');
+  }
+  switch (projectsDirStatus()) {
+    case 'missing':
+      return new MessageNode(
+        'No Claude sessions found yet.',
+        'info',
+        `Looked in ${getProjectsDir()} (not found). Start a Claude Code session, or set CLAUDE_CONFIG_DIR / workspaceRoots.`
+      );
+    case 'unreadable':
+      return new MessageNode(
+        "Can't read the Claude projects folder.",
+        'warning',
+        `Permission denied reading ${getProjectsDir()}.`
+      );
+    default:
+      return new MessageNode(
+        'No sessions or CLAUDE.md projects found.',
+        'info',
+        'No recorded sessions, and no CLAUDE.md projects under your configured workspaceRoots.'
+      );
+  }
 }
 
 /** Bucket workspaces by company, newest-active company first, "Other" pinned last. */
