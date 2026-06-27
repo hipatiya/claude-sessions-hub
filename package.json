@@ -1,0 +1,79 @@
+{
+  "name": "claude-sessions-hub",
+  "displayName": "Claude Sessions Hub",
+  "description": "Tüm workspace'lerdeki Claude Code oturumlarını tek panelde gör, önizle ve yeni pencerede devam et.",
+  "version": "0.1.0",
+  "publisher": "hipatiya",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "claudeSessionsHub",
+          "title": "Claude Sessions",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "claudeSessionsHub": [
+        {
+          "id": "claudeSessionsHub.sessions",
+          "name": "Sessions"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "claudeSessionsHub.refresh",
+        "title": "Claude Sessions: Refresh",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "claudeSessionsHub.openDetail",
+        "title": "Claude Sessions: Open Session Detail"
+      },
+      {
+        "command": "claudeSessionsHub.resumeNewWindow",
+        "title": "Claude Sessions: Open in New Window & Resume",
+        "icon": "$(empty-window)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "claudeSessionsHub.refresh",
+          "when": "view == claudeSessionsHub.sessions",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "claudeSessionsHub.resumeNewWindow",
+          "when": "view == claudeSessionsHub.sessions && viewItem == session",
+          "group": "inline"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "vscode:prepublish": "npm run compile"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.90.0",
+    "typescript": "^5.4.0"
+  }
+}
