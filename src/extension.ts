@@ -1,8 +1,16 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { SessionsTreeProvider, SessionNode } from './sessionTree';
+import {
+  SessionsTreeProvider,
+  TagsTreeProvider,
+  TagSelectionStore,
+  WorkspaceNode,
+  SessionNode,
+  selectionLabel,
+} from './sessionTree';
 import { showSessionDetail } from './detailView';
 import { SessionMeta } from './sessionReader';
+import { TagSelection, getTagMap, distinctTags, tagsForCwd, addTag, removeTag } from './tags';
 
 interface PendingResume {
   cwd: string;
@@ -14,13 +22,39 @@ const PENDING_KEY = 'claudeSessionsHub.pendingResume';
 const PENDING_TTL_MS = 60_000;
 
 export function activate(context: vscode.ExtensionContext): void {
-  const provider = new SessionsTreeProvider();
+  const selection = new TagSelectionStore();
+  const sessions = new SessionsTreeProvider(selection);
+  const tags = new TagsTreeProvider(selection);
+
+  const sessionsView = vscode.window.createTreeView('claudeSessionsHub.sessions', {
+    treeDataProvider: sessions,
+  });
+
+  const refreshAll = () => {
+    sessions.refresh();
+    tags.refresh();
+  };
+
+  selection.onDidChange(() => {
+    sessionsView.message = selectionLabel(selection.get()) || undefined;
+    refreshAll();
+  });
 
   context.subscriptions.push(
-    vscode.window.registerTreeDataProvider('claudeSessionsHub.sessions', provider),
-    vscode.commands.registerCommand('claudeSessionsHub.refresh', () => provider.refresh()),
+    sessionsView,
+    vscode.window.registerTreeDataProvider('claudeSessionsHub.tags', tags),
+    vscode.commands.registerCommand('claudeSessionsHub.refresh', refreshAll),
     vscode.commands.registerCommand('claudeSessionsHub.openDetail', (s: SessionMeta) =>
       showSessionDetail(s)
+    ),
+    vscode.commands.registerCommand('claudeSessionsHub.selectTag', (sel: TagSelection) => {
+      selection.set(sel ?? { kind: 'all' });
+    }),
+    vscode.commands.registerCommand('claudeSessionsHub.addTag', (node: unknown) =>
+      addTagToWorkspace(node, refreshAll)
+    ),
+    vscode.commands.registerCommand('claudeSessionsHub.removeTag', (node: unknown) =>
+      removeTagFromWorkspace(node, refreshAll)
     ),
     vscode.commands.registerCommand('claudeSessionsHub.resumeNewWindow', async (arg: unknown) => {
       const target = normalizeResumeArg(arg);
@@ -33,15 +67,67 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (
         e.affectsConfiguration('claudeSessionsHub.groupBy') ||
-        e.affectsConfiguration('claudeSessionsHub.workspaceRoots')
+        e.affectsConfiguration('claudeSessionsHub.workspaceRoots') ||
+        e.affectsConfiguration('claudeSessionsHub.tags')
       ) {
-        provider.refresh();
+        refreshAll();
       }
     })
   );
 
   // If this window was opened to resume a session, do it now.
   void maybeRunPendingResume(context);
+}
+
+/** Resolve the cwd of a workspace node passed from a context menu. */
+function workspaceCwd(node: unknown): string | undefined {
+  return node instanceof WorkspaceNode ? node.group.cwd : undefined;
+}
+
+async function addTagToWorkspace(node: unknown, onDone: () => void): Promise<void> {
+  const cwd = workspaceCwd(node);
+  if (!cwd) {
+    return;
+  }
+  const existing = distinctTags(getTagMap()).filter((t) => !tagsForCwd(getTagMap(), cwd).includes(t));
+  const NEW = '$(add) New tag…';
+  const picked = await vscode.window.showQuickPick([NEW, ...existing], {
+    placeHolder: 'Add a tag to this workspace',
+  });
+  if (!picked) {
+    return;
+  }
+  let tag = picked;
+  if (picked === NEW) {
+    const input = await vscode.window.showInputBox({
+      prompt: 'New tag name',
+      validateInput: (v) => (v.trim() ? undefined : 'Tag cannot be empty'),
+    });
+    if (!input) {
+      return;
+    }
+    tag = input.trim();
+  }
+  await addTag(cwd, tag);
+  onDone();
+}
+
+async function removeTagFromWorkspace(node: unknown, onDone: () => void): Promise<void> {
+  const cwd = workspaceCwd(node);
+  if (!cwd) {
+    return;
+  }
+  const current = tagsForCwd(getTagMap(), cwd);
+  if (current.length === 0) {
+    vscode.window.showInformationMessage('Claude Sessions: this workspace has no tags.');
+    return;
+  }
+  const tag = await vscode.window.showQuickPick(current, { placeHolder: 'Remove a tag' });
+  if (!tag) {
+    return;
+  }
+  await removeTag(cwd, tag);
+  onDone();
 }
 
 function normalizeResumeArg(arg: unknown): { cwd: string; sessionId: string } | undefined {

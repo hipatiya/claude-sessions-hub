@@ -56,6 +56,17 @@
             "~/Workspaces"
           ],
           "markdownDescription": "Root directories whose immediate subfolders name a company/group. Example: with `~/Workspaces` as a root, `~/Workspaces/hipatiya/juripano` is grouped under **hipatiya**. Sessions outside every root fall under **Other**. A leading `~` expands to your home directory."
+        },
+        "claudeSessionsHub.tags": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "markdownDescription": "Manual tags per workspace, keyed by absolute working directory: `{ \"/Users/me/Workspaces/hipatiya/juripano\": [\"⭐ My company\", \"active\"] }`. Usually managed via the **Tag Workspace** action in the Sessions view; the Tags pane filters by these."
         }
       }
     },
@@ -70,6 +81,10 @@
     },
     "views": {
       "claudeSessionsHub": [
+        {
+          "id": "claudeSessionsHub.tags",
+          "name": "Tags"
+        },
         {
           "id": "claudeSessionsHub.sessions",
           "name": "Sessions"
@@ -87,6 +102,19 @@
         "title": "Claude Sessions: Open Session Detail"
       },
       {
+        "command": "claudeSessionsHub.selectTag",
+        "title": "Claude Sessions: Filter by Tag"
+      },
+      {
+        "command": "claudeSessionsHub.addTag",
+        "title": "Claude Sessions: Tag Workspace",
+        "icon": "$(tag)"
+      },
+      {
+        "command": "claudeSessionsHub.removeTag",
+        "title": "Claude Sessions: Remove Tag from Workspace"
+      },
+      {
         "command": "claudeSessionsHub.resumeNewWindow",
         "title": "Claude Sessions: Open in New Window & Resume",
         "icon": "$(empty-window)"
@@ -101,6 +129,21 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "claudeSessionsHub.addTag",
+          "when": "view == claudeSessionsHub.sessions && viewItem == workspace",
+          "group": "inline"
+        },
+        {
+          "command": "claudeSessionsHub.addTag",
+          "when": "view == claudeSessionsHub.sessions && viewItem == workspace",
+          "group": "1_tags"
+        },
+        {
+          "command": "claudeSessionsHub.removeTag",
+          "when": "view == claudeSessionsHub.sessions && viewItem == workspace",
+          "group": "1_tags"
+        },
         {
           "command": "claudeSessionsHub.resumeNewWindow",
           "when": "view == claudeSessionsHub.sessions && viewItem == session",

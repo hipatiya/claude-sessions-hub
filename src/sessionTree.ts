@@ -6,8 +6,50 @@ import {
   SessionMeta,
   OTHER_GROUP,
 } from './sessionReader';
+import {
+  TagSelection,
+  getTagMap,
+  distinctTags,
+  tagsForCwd,
+  matchesSelection,
+} from './tags';
 
 type Node = CompanyNode | WorkspaceNode | SessionNode;
+
+/** Shared, in-memory "which tag is the Sessions pane filtered to" state. */
+export class TagSelectionStore {
+  private current: TagSelection = { kind: 'all' };
+  private readonly _onDidChange = new vscode.EventEmitter<void>();
+  readonly onDidChange = this._onDidChange.event;
+
+  get(): TagSelection {
+    return this.current;
+  }
+
+  set(selection: TagSelection): void {
+    this.current = selection;
+    this._onDidChange.fire();
+  }
+}
+
+/** Human-readable label for the active filter, used as the Sessions pane message. */
+export function selectionLabel(sel: TagSelection): string {
+  switch (sel.kind) {
+    case 'all':
+      return '';
+    case 'untagged':
+      return 'Filtered: Untagged';
+    case 'tag':
+      return `Filtered: ${sel.tag}`;
+  }
+}
+
+function sameSelection(a: TagSelection, b: TagSelection): boolean {
+  if (a.kind !== b.kind) {
+    return false;
+  }
+  return a.kind === 'tag' && b.kind === 'tag' ? a.tag === b.tag : true;
+}
 
 export class CompanyNode extends vscode.TreeItem {
   constructor(public readonly name: string, public readonly workspaces: WorkspaceGroup[]) {
@@ -29,11 +71,12 @@ export class CompanyNode extends vscode.TreeItem {
 }
 
 export class WorkspaceNode extends vscode.TreeItem {
-  constructor(public readonly group: WorkspaceGroup) {
+  constructor(public readonly group: WorkspaceGroup, public readonly tags: string[] = []) {
     super(group.label, vscode.TreeItemCollapsibleState.Collapsed);
     const plural = group.sessionCount === 1 ? '' : 's';
-    this.description = `${group.sessionCount} session${plural} · ${relativeTime(group.lastActivity)}`;
-    this.tooltip = group.cwd;
+    const tagSuffix = tags.length > 0 ? ` · 🏷 ${tags.join(', ')}` : '';
+    this.description = `${group.sessionCount} session${plural} · ${relativeTime(group.lastActivity)}${tagSuffix}`;
+    this.tooltip = tags.length > 0 ? `${group.cwd}\nTags: ${tags.join(', ')}` : group.cwd;
     this.iconPath = new vscode.ThemeIcon('folder');
     this.contextValue = 'workspace';
   }
@@ -58,6 +101,8 @@ export class SessionsTreeProvider implements vscode.TreeDataProvider<Node> {
   private readonly _onDidChange = new vscode.EventEmitter<Node | undefined | void>();
   readonly onDidChangeTreeData = this._onDidChange.event;
 
+  constructor(private readonly selection: TagSelectionStore) {}
+
   refresh(): void {
     this._onDidChange.fire();
   }
@@ -72,20 +117,105 @@ export class SessionsTreeProvider implements vscode.TreeDataProvider<Node> {
       const groupBy = cfg.get<string>('groupBy', 'company');
       const roots = cfg.get<string[]>('workspaceRoots', ['~/Workspaces']);
 
+      const tagMap = getTagMap();
       const groups = await listWorkspaces(roots);
+      const sel = this.selection.get();
+
+      // A specific tag/untagged filter overrides company grouping: show the
+      // matching workspaces flat (workspace -> session).
+      if (sel.kind !== 'all') {
+        return groups
+          .filter((g) => matchesSelection(tagMap, g.cwd, sel))
+          .map((g) => new WorkspaceNode(g, tagsForCwd(tagMap, g.cwd)));
+      }
+
       if (groupBy === 'none') {
-        return groups.map((g) => new WorkspaceNode(g));
+        return groups.map((g) => new WorkspaceNode(g, tagsForCwd(tagMap, g.cwd)));
       }
       return groupByCompany_(groups);
     }
     if (element instanceof CompanyNode) {
-      return element.workspaces.map((g) => new WorkspaceNode(g));
+      const tagMap = getTagMap();
+      return element.workspaces.map((g) => new WorkspaceNode(g, tagsForCwd(tagMap, g.cwd)));
     }
     if (element instanceof WorkspaceNode) {
       const sessions = await listSessions(element.group.dirPath);
       return sessions.map((s) => new SessionNode(s));
     }
     return [];
+  }
+}
+
+/** Top pane: tag filters — "All", each tag, and "Untagged". */
+export class TagNode extends vscode.TreeItem {
+  constructor(label: string, selection: TagSelection, count: number, active: boolean) {
+    super(label, vscode.TreeItemCollapsibleState.None);
+    this.description = count > 0 ? `${count}` : '';
+    this.iconPath = new vscode.ThemeIcon(active ? 'check' : iconForSelection(selection));
+    this.contextValue = 'tagFilter';
+    this.command = {
+      command: 'claudeSessionsHub.selectTag',
+      title: 'Filter by Tag',
+      arguments: [selection],
+    };
+  }
+}
+
+function iconForSelection(sel: TagSelection): string {
+  switch (sel.kind) {
+    case 'all':
+      return 'list-flat';
+    case 'untagged':
+      return 'circle-slash';
+    case 'tag':
+      return 'tag';
+  }
+}
+
+export class TagsTreeProvider implements vscode.TreeDataProvider<TagNode> {
+  private readonly _onDidChange = new vscode.EventEmitter<TagNode | undefined | void>();
+  readonly onDidChangeTreeData = this._onDidChange.event;
+
+  constructor(private readonly selection: TagSelectionStore) {}
+
+  refresh(): void {
+    this._onDidChange.fire();
+  }
+
+  getTreeItem(element: TagNode): vscode.TreeItem {
+    return element;
+  }
+
+  async getChildren(element?: TagNode): Promise<TagNode[]> {
+    if (element) {
+      return [];
+    }
+    const cfg = vscode.workspace.getConfiguration('claudeSessionsHub');
+    const roots = cfg.get<string[]>('workspaceRoots', ['~/Workspaces']);
+    const tagMap = getTagMap();
+    const groups = await listWorkspaces(roots);
+    const current = this.selection.get();
+
+    const countFor = (sel: TagSelection) =>
+      groups.filter((g) => matchesSelection(tagMap, g.cwd, sel)).length;
+
+    const nodes: TagNode[] = [];
+    const all: TagSelection = { kind: 'all' };
+    nodes.push(new TagNode('All', all, countFor(all), sameSelection(current, all)));
+
+    for (const tag of distinctTags(tagMap)) {
+      const sel: TagSelection = { kind: 'tag', tag };
+      nodes.push(new TagNode(tag, sel, countFor(sel), sameSelection(current, sel)));
+    }
+
+    const untagged: TagSelection = { kind: 'untagged' };
+    const untaggedCount = countFor(untagged);
+    if (untaggedCount > 0) {
+      nodes.push(
+        new TagNode('Untagged', untagged, untaggedCount, sameSelection(current, untagged))
+      );
+    }
+    return nodes;
   }
 }
 
