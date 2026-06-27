@@ -1,12 +1,16 @@
 import * as assert from 'assert';
 import * as os from 'os';
 import * as path from 'path';
+import * as fs from 'fs';
 import {
   listWorkspaces,
   listSessions,
   readSessionDetail,
   groupNameForCwd,
   expandHome,
+  discoverClaudeProjectDirs,
+  mergeDiscovered,
+  WorkspaceGroup,
   OTHER_GROUP,
 } from '../sessionReader';
 import {
@@ -210,6 +214,80 @@ suite('sessionReader — groupNameForCwd', () => {
   test('expands a leading ~ in roots to the home directory', () => {
     const cwd = path.join(os.homedir(), 'Workspaces', 'hipatiya', 'juripano');
     assert.strictEqual(groupNameForCwd(cwd, ['~/Workspaces']), 'hipatiya');
+  });
+});
+
+suite('sessionReader — discoverClaudeProjectDirs', () => {
+  let base: string;
+  setup(() => {
+    base = makeTempDir();
+  });
+  teardown(() => cleanup(base));
+
+  const mkproj = (rel: string, withClaude = true) => {
+    const dir = path.join(base, rel);
+    fs.mkdirSync(dir, { recursive: true });
+    if (withClaude) {
+      fs.writeFileSync(path.join(dir, 'CLAUDE.md'), '# project', 'utf8');
+    }
+    return dir;
+  };
+
+  test('finds directories containing CLAUDE.md', () => {
+    const a = mkproj('hipatiya/juripano');
+    const b = mkproj('venhancer');
+    mkproj('hipatiya/no-claude', false);
+
+    const found = discoverClaudeProjectDirs([base], 4).sort();
+    assert.deepStrictEqual(found.sort(), [a, b].sort());
+  });
+
+  test('respects maxDepth', () => {
+    mkproj('a/b/c/d/deep'); // depth 5 from base
+    const found = discoverClaudeProjectDirs([base], 2);
+    assert.deepStrictEqual(found, [], 'too deep to be discovered at depth 2');
+  });
+
+  test('skips node_modules and hidden directories', () => {
+    mkproj('node_modules/pkg');
+    mkproj('.cache/x');
+    const keep = mkproj('real');
+    const found = discoverClaudeProjectDirs([base], 4);
+    assert.deepStrictEqual(found, [keep]);
+  });
+});
+
+suite('sessionReader — mergeDiscovered', () => {
+  const group = (cwd: string, sessionCount: number): WorkspaceGroup => ({
+    dirName: cwd,
+    dirPath: '/sessions',
+    cwd,
+    label: path.basename(cwd),
+    group: 'g',
+    sessionCount,
+    lastActivity: 1,
+  });
+
+  test('appends discovered dirs that have no session group', () => {
+    const groups = [group('/ws/has-sessions', 3)];
+    const merged = mergeDiscovered(groups, ['/ws/has-sessions', '/ws/fresh'], ['/ws']);
+
+    assert.strictEqual(merged.length, 2);
+    const fresh = merged.find((g) => g.cwd === '/ws/fresh');
+    assert.ok(fresh);
+    assert.strictEqual(fresh!.sessionCount, 0, 'placeholder has no sessions');
+    assert.strictEqual(fresh!.group, 'fresh', 'group derived from root');
+  });
+
+  test('does not duplicate a dir that already has sessions', () => {
+    const groups = [group('/ws/proj', 2)];
+    const merged = mergeDiscovered(groups, ['/ws/proj'], ['/ws']);
+    assert.strictEqual(merged.length, 1);
+  });
+
+  test('dedupes repeated discovered dirs', () => {
+    const merged = mergeDiscovered([], ['/ws/x', '/ws/x'], ['/ws']);
+    assert.strictEqual(merged.length, 1);
   });
 });
 

@@ -83,6 +83,14 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('claudeSessionsHub.removeTag', (node: unknown) =>
       removeTagFromWorkspace(node, refreshAll)
     ),
+    vscode.commands.registerCommand('claudeSessionsHub.openWorkspace', (node: unknown) => {
+      const cwd = node instanceof WorkspaceNode ? node.group.cwd : undefined;
+      if (cwd) {
+        void vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(cwd), {
+          forceNewWindow: true,
+        });
+      }
+    }),
     vscode.commands.registerCommand('claudeSessionsHub.resumeNewWindow', async (arg: unknown) => {
       const target = normalizeResumeArg(arg);
       if (!target) {

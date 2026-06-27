@@ -206,6 +206,85 @@ export async function listWorkspaces(roots: string[] = []): Promise<WorkspaceGro
   return groups;
 }
 
+/** Directory names never worth descending into while hunting for CLAUDE.md. */
+const SCAN_IGNORE = new Set([
+  'node_modules',
+  'dist',
+  'out',
+  'build',
+  'target',
+  'vendor',
+  'coverage',
+  '__pycache__',
+  'venv',
+  '.vscode-test',
+]);
+
+/**
+ * Walk the configured roots looking for project directories that contain a
+ * `CLAUDE.md`. Bounded by `maxDepth` and skips hidden / heavy folders. Returns
+ * absolute directory paths.
+ */
+export function discoverClaudeProjectDirs(roots: string[], maxDepth = 4): string[] {
+  const found = new Set<string>();
+
+  const walk = (dir: string, depth: number): void => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    if (entries.some((e) => e.isFile() && e.name === 'CLAUDE.md')) {
+      found.add(dir);
+    }
+    if (depth >= maxDepth) {
+      return;
+    }
+    for (const e of entries) {
+      if (e.isDirectory() && !e.name.startsWith('.') && !SCAN_IGNORE.has(e.name)) {
+        walk(path.join(dir, e.name), depth + 1);
+      }
+    }
+  };
+
+  for (const root of roots.map(expandHome).map((r) => path.resolve(r))) {
+    walk(root, 0);
+  }
+  return Array.from(found);
+}
+
+/**
+ * Merge filesystem-discovered project dirs into the session-derived groups.
+ * Dirs that already have sessions are left as-is; the rest are appended as
+ * zero-session placeholders so CLAUDE.md projects show up before they're used.
+ */
+export function mergeDiscovered(
+  groups: WorkspaceGroup[],
+  discoveredDirs: string[],
+  roots: string[]
+): WorkspaceGroup[] {
+  const have = new Set(groups.map((g) => path.resolve(g.cwd)));
+  const extra: WorkspaceGroup[] = [];
+  for (const dir of discoveredDirs) {
+    const cwd = path.resolve(dir);
+    if (have.has(cwd)) {
+      continue;
+    }
+    have.add(cwd); // guard against duplicate discovered entries
+    extra.push({
+      dirName: cwd,
+      dirPath: '', // no session directory yet
+      cwd,
+      label: path.basename(cwd) || cwd,
+      group: groupNameForCwd(cwd, roots),
+      sessionCount: 0,
+      lastActivity: 0,
+    });
+  }
+  return [...groups, ...extra];
+}
+
 /** List sessions inside one workspace group, newest first. */
 export async function listSessions(dirPath: string): Promise<SessionMeta[]> {
   const files = jsonlFiles(dirPath);

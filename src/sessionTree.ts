@@ -2,6 +2,8 @@ import * as vscode from 'vscode';
 import {
   listWorkspaces,
   listSessions,
+  discoverClaudeProjectDirs,
+  mergeDiscovered,
   WorkspaceGroup,
   SessionMeta,
   OTHER_GROUP,
@@ -116,20 +118,30 @@ export class WorkspaceNode extends vscode.TreeItem {
     /** When set (search mode), these matching sessions are shown directly. */
     public readonly preloadedSessions?: SessionMeta[]
   ) {
+    const hasSessions = group.sessionCount > 0 || (preloadedSessions?.length ?? 0) > 0;
     super(
       group.label,
-      preloadedSessions
-        ? vscode.TreeItemCollapsibleState.Expanded
-        : vscode.TreeItemCollapsibleState.Collapsed
+      !hasSessions
+        ? vscode.TreeItemCollapsibleState.None
+        : preloadedSessions
+          ? vscode.TreeItemCollapsibleState.Expanded
+          : vscode.TreeItemCollapsibleState.Collapsed
     );
     const tagSuffix = tags.length > 0 ? ` · 🏷 ${tags.join(', ')}` : '';
-    const count = preloadedSessions
-      ? `${preloadedSessions.length} match${preloadedSessions.length === 1 ? '' : 'es'}`
-      : `${group.sessionCount} session${group.sessionCount === 1 ? '' : 's'}`;
-    this.description = `${count} · ${relativeTime(group.lastActivity)}${tagSuffix}`;
-    this.tooltip = tags.length > 0 ? `${group.cwd}\nTags: ${tags.join(', ')}` : group.cwd;
-    this.iconPath = new vscode.ThemeIcon('folder');
-    this.contextValue = 'workspace';
+    let count: string;
+    if (!hasSessions) {
+      count = 'no sessions yet';
+    } else if (preloadedSessions) {
+      count = `${preloadedSessions.length} match${preloadedSessions.length === 1 ? '' : 'es'} · ${relativeTime(group.lastActivity)}`;
+    } else {
+      count = `${group.sessionCount} session${group.sessionCount === 1 ? '' : 's'} · ${relativeTime(group.lastActivity)}`;
+    }
+    this.description = `${count}${tagSuffix}`;
+    const note = hasSessions ? '' : '\nHas CLAUDE.md, no recorded sessions yet';
+    this.tooltip =
+      (tags.length > 0 ? `${group.cwd}\nTags: ${tags.join(', ')}` : group.cwd) + note;
+    this.iconPath = new vscode.ThemeIcon(hasSessions ? 'folder' : 'folder-opened');
+    this.contextValue = hasSessions ? 'workspace' : 'workspaceEmpty';
   }
 
   /** Number of matching sessions in search mode (undefined otherwise). */
@@ -180,6 +192,13 @@ export class SessionsTreeProvider implements vscode.TreeDataProvider<Node> {
       const sel = this.selection.get();
       const query = this.search.get();
       let groups = await listWorkspaces(roots);
+
+      // Surface CLAUDE.md projects that have no sessions yet.
+      if (cfg.get<boolean>('discoverProjects', true)) {
+        const depth = cfg.get<number>('discoverDepth', 4);
+        groups = mergeDiscovered(groups, discoverClaudeProjectDirs(roots, depth), roots);
+        groups.sort((a, b) => b.lastActivity - a.lastActivity);
+      }
 
       // Apply the tag filter first (it narrows the workspace set in any mode).
       if (sel.kind !== 'all') {

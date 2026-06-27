@@ -67,6 +67,18 @@
             }
           },
           "markdownDescription": "Manual tags per workspace, keyed by absolute working directory: `{ \"/Users/me/Workspaces/hipatiya/juripano\": [\"⭐ My company\", \"active\"] }`. Usually managed via the **Tag Workspace** action in the Sessions view; the Tags pane filters by these."
+        },
+        "claudeSessionsHub.discoverProjects": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Also list projects that contain a `CLAUDE.md` under `workspaceRoots` even if they have no recorded sessions yet (shown as **no sessions yet**)."
+        },
+        "claudeSessionsHub.discoverDepth": {
+          "type": "number",
+          "default": 4,
+          "minimum": 1,
+          "maximum": 8,
+          "markdownDescription": "How many directory levels below each root to scan for `CLAUDE.md` when **discoverProjects** is on."
         }
       }
     },
@@ -128,6 +140,11 @@
         "command": "claudeSessionsHub.resumeNewWindow",
         "title": "Claude Sessions: Open in New Window & Resume",
         "icon": "$(empty-window)"
+      },
+      {
+        "command": "claudeSessionsHub.openWorkspace",
+        "title": "Claude Sessions: Open Workspace in New Window",
+        "icon": "$(empty-window)"
       }
     ],
     "menus": {
@@ -151,18 +168,23 @@
       "view/item/context": [
         {
           "command": "claudeSessionsHub.addTag",
-          "when": "view == claudeSessionsHub.sessions && viewItem == workspace",
+          "when": "view == claudeSessionsHub.sessions && viewItem =~ /^workspace/",
           "group": "inline"
         },
         {
           "command": "claudeSessionsHub.addTag",
-          "when": "view == claudeSessionsHub.sessions && viewItem == workspace",
+          "when": "view == claudeSessionsHub.sessions && viewItem =~ /^workspace/",
           "group": "1_tags"
         },
         {
           "command": "claudeSessionsHub.removeTag",
-          "when": "view == claudeSessionsHub.sessions && viewItem == workspace",
+          "when": "view == claudeSessionsHub.sessions && viewItem =~ /^workspace/",
           "group": "1_tags"
+        },
+        {
+          "command": "claudeSessionsHub.openWorkspace",
+          "when": "view == claudeSessionsHub.sessions && viewItem =~ /^workspace/",
+          "group": "2_open"
         },
         {
           "command": "claudeSessionsHub.resumeNewWindow",
