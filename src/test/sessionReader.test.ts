@@ -1,8 +1,13 @@
 import * as assert from 'assert';
+import * as os from 'os';
+import * as path from 'path';
 import {
   listWorkspaces,
   listSessions,
   readSessionDetail,
+  groupNameForCwd,
+  expandHome,
+  OTHER_GROUP,
 } from '../sessionReader';
 import {
   VALID_SESSION,
@@ -133,7 +138,7 @@ suite('sessionReader — listWorkspaces', () => {
     });
     process.env.CLAUDE_CONFIG_DIR = base;
 
-    const groups = await listWorkspaces();
+    const groups = await listWorkspaces(['/Users/me']);
     assert.strictEqual(groups.length, 2);
 
     const proj = groups.find((g) => g.dirName === '-Users-me-proj');
@@ -141,6 +146,10 @@ suite('sessionReader — listWorkspaces', () => {
     assert.strictEqual(proj!.cwd, '/Users/me/proj', 'cwd comes from session content');
     assert.strictEqual(proj!.label, 'proj');
     assert.strictEqual(proj!.sessionCount, 2);
+    assert.strictEqual(proj!.group, 'proj', 'company segment under /Users/me');
+
+    const x = groups.find((g) => g.dirName === '-tmp-x');
+    assert.strictEqual(x!.group, OTHER_GROUP, 'cwd outside the root falls under Other');
   });
 
   test('skips project dirs that contain no .jsonl files', async () => {
@@ -155,5 +164,63 @@ suite('sessionReader — listWorkspaces', () => {
     process.env.CLAUDE_CONFIG_DIR = '/nonexistent/path/does/not/exist-csh';
     const groups = await listWorkspaces();
     assert.deepStrictEqual(groups, []);
+  });
+});
+
+suite('sessionReader — groupNameForCwd', () => {
+  const ROOTS = ['/Users/me/Workspaces'];
+
+  test('uses the first segment beneath the root', () => {
+    assert.strictEqual(groupNameForCwd('/Users/me/Workspaces/hipatiya/juripano', ROOTS), 'hipatiya');
+  });
+
+  test('keeps the same group for deeply nested projects', () => {
+    assert.strictEqual(
+      groupNameForCwd('/Users/me/Workspaces/siguntech/backend/nakkash-ui', ROOTS),
+      'siguntech'
+    );
+  });
+
+  test('treats sibling roots with shared prefixes as distinct groups', () => {
+    assert.strictEqual(groupNameForCwd('/Users/me/Workspaces/siguntech', ROOTS), 'siguntech');
+    assert.strictEqual(
+      groupNameForCwd('/Users/me/Workspaces/siguntech-works/coach-intel', ROOTS),
+      'siguntech-works'
+    );
+  });
+
+  test('returns Other for a cwd outside every root', () => {
+    assert.strictEqual(groupNameForCwd('/Users/me/Documents/doc-work/hipatiya', ROOTS), OTHER_GROUP);
+  });
+
+  test('returns Other for an empty cwd or for the root itself', () => {
+    assert.strictEqual(groupNameForCwd('', ROOTS), OTHER_GROUP);
+    assert.strictEqual(groupNameForCwd('/Users/me/Workspaces', ROOTS), OTHER_GROUP);
+  });
+
+  test('picks the deepest matching root when roots are nested', () => {
+    const nested = ['/Users/me/Workspaces', '/Users/me/Workspaces/hipatiya'];
+    assert.strictEqual(
+      groupNameForCwd('/Users/me/Workspaces/hipatiya/juripano', nested),
+      'juripano',
+      'deepest root wins so the segment is the project, not the company'
+    );
+  });
+
+  test('expands a leading ~ in roots to the home directory', () => {
+    const cwd = path.join(os.homedir(), 'Workspaces', 'hipatiya', 'juripano');
+    assert.strictEqual(groupNameForCwd(cwd, ['~/Workspaces']), 'hipatiya');
+  });
+});
+
+suite('sessionReader — expandHome', () => {
+  test('expands ~ and ~/...', () => {
+    assert.strictEqual(expandHome('~'), os.homedir());
+    assert.strictEqual(expandHome('~/Workspaces'), path.join(os.homedir(), 'Workspaces'));
+  });
+
+  test('leaves absolute and relative paths untouched', () => {
+    assert.strictEqual(expandHome('/abs/path'), '/abs/path');
+    assert.strictEqual(expandHome('relative/path'), 'relative/path');
   });
 });

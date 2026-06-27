@@ -29,6 +29,14 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       await resumeInNewWindow(context, target.cwd, target.sessionId);
+    }),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (
+        e.affectsConfiguration('claudeSessionsHub.groupBy') ||
+        e.affectsConfiguration('claudeSessionsHub.workspaceRoots')
+      ) {
+        provider.refresh();
+      }
     })
   );
 

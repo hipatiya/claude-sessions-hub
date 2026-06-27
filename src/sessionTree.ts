@@ -1,7 +1,32 @@
 import * as vscode from 'vscode';
-import { listWorkspaces, listSessions, WorkspaceGroup, SessionMeta } from './sessionReader';
+import {
+  listWorkspaces,
+  listSessions,
+  WorkspaceGroup,
+  SessionMeta,
+  OTHER_GROUP,
+} from './sessionReader';
 
-type Node = WorkspaceNode | SessionNode;
+type Node = CompanyNode | WorkspaceNode | SessionNode;
+
+export class CompanyNode extends vscode.TreeItem {
+  constructor(public readonly name: string, public readonly workspaces: WorkspaceGroup[]) {
+    super(name, vscode.TreeItemCollapsibleState.Expanded);
+    const projects = workspaces.length;
+    const sessions = workspaces.reduce((n, w) => n + w.sessionCount, 0);
+    const lastActivity = workspaces.reduce((m, w) => Math.max(m, w.lastActivity), 0);
+    const projPlural = projects === 1 ? '' : 's';
+    const sessPlural = sessions === 1 ? '' : 's';
+    this.description = `${projects} project${projPlural} · ${sessions} session${sessPlural} · ${relativeTime(lastActivity)}`;
+    this.iconPath = new vscode.ThemeIcon('organization');
+    this.contextValue = 'company';
+  }
+
+  /** Most recent activity across this company's workspaces. */
+  get lastActivity(): number {
+    return this.workspaces.reduce((m, w) => Math.max(m, w.lastActivity), 0);
+  }
+}
 
 export class WorkspaceNode extends vscode.TreeItem {
   constructor(public readonly group: WorkspaceGroup) {
@@ -43,8 +68,18 @@ export class SessionsTreeProvider implements vscode.TreeDataProvider<Node> {
 
   async getChildren(element?: Node): Promise<Node[]> {
     if (!element) {
-      const groups = await listWorkspaces();
-      return groups.map((g) => new WorkspaceNode(g));
+      const cfg = vscode.workspace.getConfiguration('claudeSessionsHub');
+      const groupBy = cfg.get<string>('groupBy', 'company');
+      const roots = cfg.get<string[]>('workspaceRoots', ['~/Workspaces']);
+
+      const groups = await listWorkspaces(roots);
+      if (groupBy === 'none') {
+        return groups.map((g) => new WorkspaceNode(g));
+      }
+      return groupByCompany_(groups);
+    }
+    if (element instanceof CompanyNode) {
+      return element.workspaces.map((g) => new WorkspaceNode(g));
     }
     if (element instanceof WorkspaceNode) {
       const sessions = await listSessions(element.group.dirPath);
@@ -52,6 +87,31 @@ export class SessionsTreeProvider implements vscode.TreeDataProvider<Node> {
     }
     return [];
   }
+}
+
+/** Bucket workspaces by company, newest-active company first, "Other" pinned last. */
+function groupByCompany_(groups: WorkspaceGroup[]): CompanyNode[] {
+  const byName = new Map<string, WorkspaceGroup[]>();
+  for (const g of groups) {
+    const arr = byName.get(g.group);
+    if (arr) {
+      arr.push(g);
+    } else {
+      byName.set(g.group, [g]);
+    }
+  }
+
+  const companies = Array.from(byName.entries()).map(([name, ws]) => new CompanyNode(name, ws));
+  companies.sort((a, b) => {
+    if (a.name === OTHER_GROUP) {
+      return 1;
+    }
+    if (b.name === OTHER_GROUP) {
+      return -1;
+    }
+    return b.lastActivity - a.lastActivity;
+  });
+  return companies;
 }
 
 export function relativeTime(ms: number): string {

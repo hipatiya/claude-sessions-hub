@@ -9,8 +9,54 @@ export interface WorkspaceGroup {
   dirPath: string;
   cwd: string; // real working directory (read from session content)
   label: string; // display label (basename of cwd)
+  group: string; // company/group name derived from workspaceRoots (or OTHER_GROUP)
   sessionCount: number;
   lastActivity: number; // epoch ms
+}
+
+/** Bucket for workspaces whose cwd falls outside every configured root. */
+export const OTHER_GROUP = 'Other';
+
+/** Expand a leading `~` to the user's home directory. */
+export function expandHome(p: string): string {
+  if (p === '~') {
+    return os.homedir();
+  }
+  if (p.startsWith('~/') || p.startsWith('~\\')) {
+    return path.join(os.homedir(), p.slice(2));
+  }
+  return p;
+}
+
+/**
+ * Derive the company/group name for a working directory: the first path segment
+ * directly beneath one of the configured roots (e.g. with root `~/Workspaces`,
+ * `~/Workspaces/hipatiya/juripano` → `hipatiya`). When several roots match, the
+ * deepest (longest) one wins. Returns {@link OTHER_GROUP} when nothing matches.
+ */
+export function groupNameForCwd(cwd: string, roots: string[]): string {
+  if (!cwd) {
+    return OTHER_GROUP;
+  }
+  const target = path.resolve(cwd);
+  const expanded = roots
+    .map(expandHome)
+    .map((r) => path.resolve(r))
+    .sort((a, b) => b.length - a.length); // deepest root first
+
+  for (const root of expanded) {
+    if (target === root) {
+      continue; // cwd is the root itself — no segment to name a group with
+    }
+    const rel = path.relative(root, target);
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+      const seg = rel.split(path.sep)[0];
+      if (seg) {
+        return seg;
+      }
+    }
+  }
+  return OTHER_GROUP;
 }
 
 /** Lightweight metadata for a single session (cheap to compute). */
@@ -99,8 +145,11 @@ function decodeDirName(dirName: string): string {
   return dirName.replace(/^-/, '/').replace(/-/g, '/');
 }
 
-/** List all workspace groups, newest activity first. Cheap: reads one line per group. */
-export async function listWorkspaces(): Promise<WorkspaceGroup[]> {
+/**
+ * List all workspace groups, newest activity first. Cheap: reads one line per group.
+ * `roots` are the directories used to derive each workspace's company/group name.
+ */
+export async function listWorkspaces(roots: string[] = []): Promise<WorkspaceGroup[]> {
   const projectsDir = getProjectsDir();
   let dirs: string[];
   try {
@@ -147,6 +196,7 @@ export async function listWorkspaces(): Promise<WorkspaceGroup[]> {
       dirPath,
       cwd,
       label: path.basename(cwd) || cwd,
+      group: groupNameForCwd(cwd, roots),
       sessionCount: files.length,
       lastActivity,
     });

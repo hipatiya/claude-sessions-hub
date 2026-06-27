@@ -31,6 +31,34 @@
   ],
   "main": "./out/extension.js",
   "contributes": {
+    "configuration": {
+      "title": "Claude Sessions Hub",
+      "properties": {
+        "claudeSessionsHub.groupBy": {
+          "type": "string",
+          "enum": [
+            "company",
+            "none"
+          ],
+          "enumDescriptions": [
+            "Group by company/group (the first folder beneath a configured root).",
+            "List every workspace flat, with no grouping."
+          ],
+          "default": "company",
+          "description": "How to group workspaces in the Sessions tree."
+        },
+        "claudeSessionsHub.workspaceRoots": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "~/Workspaces"
+          ],
+          "markdownDescription": "Root directories whose immediate subfolders name a company/group. Example: with `~/Workspaces` as a root, `~/Workspaces/hipatiya/juripano` is grouped under **hipatiya**. Sessions outside every root fall under **Other**. A leading `~` expands to your home directory."
+        }
+      }
+    },
     "viewsContainers": {
       "activitybar": [
         {
