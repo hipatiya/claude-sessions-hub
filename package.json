@@ -5,6 +5,21 @@
   "version": "0.1.0",
   "publisher": "hipatiya",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hipatiya/claude-sessions-hub.git"
+  },
+  "bugs": {
+    "url": "https://github.com/hipatiya/claude-sessions-hub/issues"
+  },
+  "homepage": "https://github.com/hipatiya/claude-sessions-hub#readme",
+  "keywords": [
+    "claude",
+    "claude-code",
+    "sessions",
+    "workspace",
+    "ai"
+  ],
   "engines": {
     "vscode": "^1.90.0"
   },
