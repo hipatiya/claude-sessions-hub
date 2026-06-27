@@ -172,8 +172,8 @@ function iconForSelection(sel: TagSelection): string {
   }
 }
 
-export class TagsTreeProvider implements vscode.TreeDataProvider<TagNode> {
-  private readonly _onDidChange = new vscode.EventEmitter<TagNode | undefined | void>();
+export class TagsTreeProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
+  private readonly _onDidChange = new vscode.EventEmitter<vscode.TreeItem | undefined | void>();
   readonly onDidChangeTreeData = this._onDidChange.event;
 
   constructor(private readonly selection: TagSelectionStore) {}
@@ -182,11 +182,11 @@ export class TagsTreeProvider implements vscode.TreeDataProvider<TagNode> {
     this._onDidChange.fire();
   }
 
-  getTreeItem(element: TagNode): vscode.TreeItem {
+  getTreeItem(element: vscode.TreeItem): vscode.TreeItem {
     return element;
   }
 
-  async getChildren(element?: TagNode): Promise<TagNode[]> {
+  async getChildren(element?: vscode.TreeItem): Promise<vscode.TreeItem[]> {
     if (element) {
       return [];
     }
@@ -195,25 +195,35 @@ export class TagsTreeProvider implements vscode.TreeDataProvider<TagNode> {
     const tagMap = getTagMap();
     const groups = await listWorkspaces(roots);
     const current = this.selection.get();
+    const tags = distinctTags(tagMap);
 
     const countFor = (sel: TagSelection) =>
       groups.filter((g) => matchesSelection(tagMap, g.cwd, sel)).length;
 
-    const nodes: TagNode[] = [];
+    const nodes: vscode.TreeItem[] = [];
     const all: TagSelection = { kind: 'all' };
     nodes.push(new TagNode('All', all, countFor(all), sameSelection(current, all)));
 
-    for (const tag of distinctTags(tagMap)) {
+    for (const tag of tags) {
       const sel: TagSelection = { kind: 'tag', tag };
       nodes.push(new TagNode(tag, sel, countFor(sel), sameSelection(current, sel)));
     }
 
-    const untagged: TagSelection = { kind: 'untagged' };
-    const untaggedCount = countFor(untagged);
-    if (untaggedCount > 0) {
-      nodes.push(
-        new TagNode('Untagged', untagged, untaggedCount, sameSelection(current, untagged))
-      );
+    if (tags.length === 0) {
+      // Nothing tagged yet — "Untagged" would just duplicate "All", so show a
+      // hint pointing at how to create tags instead.
+      const hint = new vscode.TreeItem('Tag a workspace below to filter here');
+      hint.iconPath = new vscode.ThemeIcon('lightbulb');
+      hint.tooltip = 'Use the 🏷 action on a workspace in the Sessions view.';
+      nodes.push(hint);
+    } else {
+      const untagged: TagSelection = { kind: 'untagged' };
+      const untaggedCount = countFor(untagged);
+      if (untaggedCount > 0) {
+        nodes.push(
+          new TagNode('Untagged', untagged, untaggedCount, sameSelection(current, untagged))
+        );
+      }
     }
     return nodes;
   }
